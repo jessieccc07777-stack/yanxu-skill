@@ -113,7 +113,8 @@ def count_files(d: Path):
 
 def parse_progress(root: Path) -> dict:
     info = {"stage": "建档", "next_action": "", "continue_at": "",
-            "deadlines": [], "last_review": None, "last_lint": None}
+            "deadlines": [], "last_review": None, "last_lint": None,
+            "disabled_reminders": []}
     p = root / "00-进度与节点.md"
     if not p.exists():
         return info
@@ -129,6 +130,10 @@ def parse_progress(root: Path) -> dict:
     m = re.search(r"下次从哪继续[：:][ \t]*(.*)", t)
     if m:
         info["continue_at"] = m.group(1).strip()
+    m = re.search(r"(?m)^-\s*关闭提醒[：:][ \t]*(.*)$", t)
+    if m:
+        allowed = {"全部", "期限", "对账", "巡检", "收件箱", "停滞", "提纲校准"}
+        info["disabled_reminders"] = [x for x in re.split(r"[、，,;；\s]+", m.group(1).strip()) if x in allowed]
     schedule = re.search(r"^##[^\n]*基准时间表[^\n]*\n(.*?)(?=^## |\Z)", t, re.M | re.S)
     for line in (schedule.group(1) if schedule else "").splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
@@ -212,18 +217,24 @@ def latest_mtime(root: Path, dirs) -> float:
 def build_reminders(root: Path, prog: dict, inbox_n: int) -> list:
     today = datetime.date.today()
     rems = []
+    disabled = set(prog.get("disabled_reminders", []))
+    if "全部" in disabled:
+        return []
+    def add(category, severity, message, action):
+        if category not in disabled:
+            rems.append((severity, message, action))
     for dl in prog["deadlines"]:
         if completed(dl["status"]):
             continue
         if dl["days"] < 0:
-            rems.append(("high", f"「{dl['name']}」已逾期 {-dl['days']} 天", "核对交付状态或调整计划"))
+            add("期限", "high", f"「{dl['name']}」已逾期 {-dl['days']} 天", "核对交付状态或调整计划")
         elif dl["days"] <= 3:
-            rems.append(("high", f"距「{dl['name']}」只剩 {dl['days']} 天", "把它拆成今天能做的最小一步"))
+            add("期限", "high", f"距「{dl['name']}」只剩 {dl['days']} 天", "把它拆成今天能做的最小一步")
         elif dl["days"] <= 7:
-            rems.append(("mid", f"距「{dl['name']}」还有 {dl['days']} 天", "核对当前进度是否撑得住"))
+            add("期限", "mid", f"距「{dl['name']}」还有 {dl['days']} 天", "核对当前进度是否撑得住")
         elif dl["days"] <= 14:
-            rems.append(("low", f"「{dl['name']}」进入 14 天倒计时", "排进本周计划"))
-    for label, key in (("进度对账", "last_review"), ("巡检", "last_lint")):
+            add("期限", "low", f"「{dl['name']}」进入 14 天倒计时", "排进本周计划")
+    for label, key, category in (("进度对账", "last_review", "对账"), ("巡检", "last_lint", "巡检")):
         v = prog[key]
         overdue = True
         if v:
@@ -232,23 +243,23 @@ def build_reminders(root: Path, prog: dict, inbox_n: int) -> list:
             except ValueError:
                 overdue = True
         if not v:
-            rems.append(("low", f"尚无{label}记录", f"完成首次{label}后登记日期"))
+            add(category, "low", f"尚无{label}记录", f"完成首次{label}后登记日期")
         elif overdue:
-            rems.append(("mid", f"{label}已超过 7 天未跑", f"对 AI 说「跑一次{label}」"))
+            add(category, "mid", f"{label}已超过 7 天未跑", f"对 AI 说「跑一次{label}」")
     if inbox_n > 5:
-        rems.append(("mid", f"收件箱积压 {inbox_n} 份未分拣资料", "花 15 分钟做入库分拣"))
+        add("收件箱", "mid", f"收件箱积压 {inbox_n} 份未分拣资料", "花 15 分钟做入库分拣")
     last_work = latest_mtime(root, ["02-选题与开题", "04-提纲", "05-正文"])
     if last_work:
         idle = (datetime.datetime.now() - datetime.datetime.fromtimestamp(last_work)).days
         if idle > 7:
-            rems.append(("low", f"距上次实质推进已 {idle} 天", "挑一个 10 分钟能完成的最小动作重启"))
+            add("停滞", "low", f"距上次实质推进已 {idle} 天", "挑一个 10 分钟能完成的最小动作重启")
     try:
         kaiti = [p for p in (root / "02-选题与开题").glob("开题报告*.md") if "模板" not in p.name]
         tigang = list((root / "04-提纲").glob("提纲*.md"))
         if kaiti and tigang and \
                 max(p.stat().st_mtime for p in kaiti) > max(p.stat().st_mtime for p in tigang):
-            rems.append(("low", "开题报告有更新，提纲可能未按定稿校准",
-                         "对照开题报告的论文结构校准 04-提纲 骨架"))
+            add("提纲校准", "low", "开题报告有更新，提纲可能未按定稿校准",
+                "对照开题报告的论文结构校准 04-提纲 骨架")
     except OSError:
         pass
     order = {"high": 0, "mid": 1, "low": 2}
@@ -280,53 +291,53 @@ def stage_index(stage: str) -> int:
 
 GUIDE = [['明确写作条件',
   '写作约束清单',
-  '第一次使用，从你自己的情况开始。准备好学校要求、导师方向和大致可投入的时间。',
-  '回答建档问题，确认哪些信息可以披露。',
-  '把回答整理为画像、导师方向和学校节点。',
-  '带着这份清单，盘点适合研究的问题。',
-  '请带我开始建档，一次问一项。先问我的研究兴趣、可以接触的资料和时间约束。'],
+  '第一次使用，先核对当届学校要求、导师方向、可用时间和可接触的资料。课程示例与正式要求分开记。',
+  '回答建档问题，确认信息披露边界和实际时间预算。',
+  '整理画像、学校正式节点与适用规范，标记待确认项。',
+  '这些条件用于收敛研究问题和判断选题可行性。',
+  '请带我开始建档，一次问一项。先核对当届正式要求，再问我的研究兴趣、可接触资料和时间约束。'],
  ['选定研究问题',
-  '题目与选择理由',
-  '接着上一步的背景和约束，看看哪些问题有研究价值，也有条件取得资料。',
-  '选一个愿意研究的问题，与导师沟通。',
-  '盘点候选题、资料基础和缺口，记录选择理由。',
-  '用选定的问题决定接下来收什么材料。',
-  '请根据我的画像、导师方向和已有资料盘点候选题，列出各自的资料缺口，留给我选择。'],
+  '研究问题与选择理由',
+  '从实际管理困境出发，分清研究方向、论文题目和要回答的问题。',
+  '明确问题、分析单位、结果供谁使用，选择并与导师沟通。',
+  '事实层盘点候选、论文类型、可得样本和关键缺口，不打分。',
+  '选定问题后，先设计研究路径，再大规模收集资料。',
+  '请根据我的画像、导师方向和已有资料盘点候选问题，逐项列出分析单位、用途、可能方法及最先核实的缺口，留给我选择。'],
  ['收集并核对资料',
-  '证据卡片与缺口',
-  '带着研究问题找原文。每读一份材料，先问它能回答哪一个问题。',
-  '回原文核对事实，确认材料能支持到什么程度。',
-  '提取要点、标来源位置和核验等级，列出待补项。',
-  '把有依据的研究思路整理成开题报告。',
-  '请从当前研究问题反推需要的资料，选一份材料起草卡片，给我原文位置核查。'],
+  '研究设计表、证据卡片与缺口',
+  '先把研究问题、方法、分析单位、来源或样本和分析步骤对上，再决定收什么。',
+  '确认方法和收集边界，回原文核对事实与可支持的判断。',
+  '填研究设计对照表，按方法反推清单，保留来源位置、反例和缺口。',
+  '有了可行的研究路径和关键材料，再整理开题方案。',
+  '请先核对研究设计对照表的问题、方法、来源或样本能否对应，再反推收集清单；未取得的材料标为拟采集。'],
  ['完成开题报告',
   '研究方案与时间表',
-  '把已选的问题、方法与现有证据整理给导师审阅。',
-  '审定研究边界、方法和可执行的写作计划。',
-  '按学校要求起草，记录反馈；定稿后提取时间表。',
-  '依照定稿承诺的内容，安排每一章要回答什么。',
-  '请结合学校要求、导师反馈和现有证据，列出开题报告需要确认的研究方案。'],
+  '把问题、方法、来源或样本、分析步骤和可执行时间表整理给导师。',
+  '审定边界、预期产出和计划，决定如何处理待补缺口。',
+  '按正式要求预检开题，区分已取得与拟采集材料，记录导师反馈。',
+  '定稿后回写基准时间表，并按开题方案校准提纲。',
+  '请按当届学校要求检查开题方案的问题、方法、来源或样本、分析步骤与时间表，标出待作者决定和待导师确认的地方。'],
  ['把问题排进章节',
-  '带证据的论文提纲',
-  '开题定下研究问题后，把它拆成章和节。每节写清一个问题，并把能用的材料放到它下面。',
-  '看这一节的问题、原文和缺口，决定先写、补证还是收窄判断。',
-  '按开题校准提纲，把卡片连到小节，列出空白和待核之处。',
-  '带着有依据的小节进入正文。全篇材料挂载达到一半时，逐节检查起草条件。',
-  '请打开当前提纲，列出本节要回答的问题、已有来源和仍不能证明的判断，让我决定是否起草。'],
+  '逐节可核对的论文提纲',
+  '按学校要求、论文类型和开题方案排章节，避免照搬固定案例结构。',
+  '看每节问题、拟写判断、来源和局限，决定起草、补证或收窄。',
+  '把材料连到小节，标出反例和待核项，记录结构调整原因。',
+  '证据充分的小节可先写；挂载覆盖率仅供整理和对账。',
+  '请打开当前提纲，列出本节问题、拟写判断、可定位来源、支持边界与缺口，让我决定是否起草。'],
  ['逐节写出正文',
   '章节草稿',
-  '从提纲中选一个证据准备好的小节，把核过的材料组织成论证。',
-  '定立论、取舍和语气，核对关键判断是否超出证据。',
-  '按小节起草，检查前后联系、数字和引用口径。',
-  '把草稿送审，带着导师反馈进入修改。',
-  '请从当前提纲选定的小节开始，先列出关键判断与出处，等我确认后起草。'],
+  '从证据准备好的小节开始，把来源、分析和判断连成论证。',
+  '确认论点、取舍与语气，核对结论是否超出证据。',
+  '逐节起草，检查问题回扣、替代解释、数字、引文和适用边界。',
+  '把可追溯的草稿送审，带着反馈进入修改。',
+  '请先列出本节拟写判断、原文位置、支持范围和其他可能解释，等我确认后起草。'],
  ['修改与准备答辩',
   '定稿与答辩材料',
-  '从章节草稿和导师原话出发，逐项落实意见，准备解释关键取舍。',
-  '决定怎么改，确认定稿，练习回答证据薄弱处。',
-  '登记意见、追踪落实，按证据缺口整理可能的提问。',
-  '确认修改完成并整理定稿、答辩材料和修改记录。',
-  '请对照导师反馈和最新正文列出未落实项，再从证据薄弱处整理答辩问题。']]
+  '从导师原话和最新正文出发，逐项落实意见，核对摘要与结论。',
+  '决定如何修改，确认定稿，练习解释方法与证据边界。',
+  '追踪反馈，预检正式格式，整理方法、样本、替代解释等追问。',
+  '核对最终稿、摘要、答辩材料和修改记录。',
+  '请对照导师反馈列出未落实项，重核摘要与最终稿，再从研究问题、方法选择、证据和适用边界整理答辩问题。']]
 
 STYLE = """
 :root{--ink:#243832;--pine:#195a4b;--paper:#f6f5ef;--line:#d9dfd5;--muted:#566760;--white:#fffefa}
@@ -349,7 +360,7 @@ PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="vi
 <nav aria-label="工作区"><button data-tab="home">工作概览</button><button data-tab="outline">提纲与证据</button><button data-tab="library">全库检索</button></nav>
 <section id="home"><div class="road"><h1>从选题到答辩，论文怎么推进？</h1><p>先确定要回答的问题，再找资料、核原文、写成段落。写不下去时，回到缺证据的那一步。</p><div id="steps" class="steps" aria-label="论文七步流程"></div></div>
 <article class="panel guide"><small id="stage"></small><h2 id="guideTitle"></h2><p id="origin"></p><div class="roles"><div><b>你来做</b><p id="person"></p></div><div><b>AI 来做</b><p id="agent"></p></div></div><p class="handoff" id="handoff"></p><div class="quote" id="record"></div><div class="tools"><button class="actionMain" id="continue"></button><button id="prompt">复制给 AI 的话</button><button id="returnStage" hidden>回到当前步骤</button></div><p id="samplePrompt" class="muted"></p><div id="guideCopy" role="status"></div></article>
-<div class="grid"><article class="panel"><small>提纲挂载覆盖率</small><div class="stat" id="pct"></div><div class="bar"><i id="fill"></i></div><span id="count"></span></article><article class="panel"><small>最近待交付</small><h2 id="due"></h2><span id="date"></span></article></div>
+<div class="grid"><article class="panel"><small>提纲挂载覆盖率 · 资料组织指标</small><div class="stat" id="pct"></div><div class="bar"><i id="fill"></i></div><span id="count"></span><p class="muted">起草条件按小节核对，不以覆盖率单独判断进度。</p></article><article class="panel"><small>最近待交付</small><h2 id="due"></h2><span id="date"></span></article></div>
 <div class="panel"><h2>待办提醒</h2><div id="alerts"></div></div><details class="sheet"><summary>时间表与项目概况</summary><div id="timeline"></div><p id="stats"></p></details></section>
 <section id="outline" hidden><h2>提纲与证据</h2><div id="sections"></div></section>
 <section id="library" hidden><h2>全库检索</h2><div class="tools"><input id="search" aria-label="搜索标题或正文" placeholder="搜索文件名或已收录的正文"><select id="filter" aria-label="文件范围"><option>全部文件</option><option>当前材料</option><option>待核卡片</option><option>归档旧稿</option></select></div><div class="library"><div id="results" class="list panel"></div><article class="reader panel"><button id="back" hidden>返回上一处</button><div id="reader">选择文件查看内容。</div></article></div></section>
@@ -510,7 +521,7 @@ def generate(root):
             card = docs[path]
             details = card["text"][:1600] if card["grade"] else ""
             evidence.append(path + "\n" + details)
-        sec["task"] = "\n".join(["请核对本节可支持的判断，指出需要补证之处。",sec["title"],summary,
+        sec["task"] = "\n".join(["请核对本节问题、拟写判断与原文能支持的范围；指出缺口、其他解释和下一步最小动作。",sec["title"],summary,
                                   *evidence, "待定位引用："+"、".join(sec["broken"])])
     units = []
     for section in records:
