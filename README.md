@@ -44,7 +44,7 @@
 
 ## 安装与开始使用
 
-研序适用于支持本地自定义 Skill 的 AI 工具。该工具需要能加载 `SKILL.md`、读写你的项目目录，并运行 Python 3 脚本。
+研序适用于支持本地自定义 Skill、可读写指定项目目录并可运行 Python 3 脚本的 AI 工具。安装 Skill 本身不要求先安装 Python。首次建库或刷新工作台前，AI 会检查实际执行环境中是否有可用的 Python 3.8+，并验证脚本与项目目录的访问权限；工具自带运行时也要实测。若没有可用环境，AI 会说明缺失原因并引导你安装或启用，完成验证后再运行脚本。两个脚本只用 Python 标准库，无须额外安装 Python 包。
 
 从[版本发布页](https://github.com/jessieccc07777-stack/yanxu-skill/releases/latest)下载 `yanxu-skill.zip`。如果工具支持导入技能压缩包，直接导入 ZIP；如果使用本地技能目录，将 ZIP 解压到该目录下的 `thesis-kb` 文件夹，使 `SKILL.md`、`scripts` 和 `references` 位于文件夹第一层。
 
